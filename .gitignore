@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.DS_Store
+data/raw/
+data/raw_historical/
+data/data_manifest.json
+data/processed/club_seasons_20yr.csv
+slides_assets/
+presentation_slides.html
+*.pdf
+run_dashboard.bat
