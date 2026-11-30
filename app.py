@@ -118,13 +118,13 @@ PITCH_SLOTS = [
 ]
 
 @st.cache_data
-def load_all(schema_version: int = 4):
+def load_all(schema_version: int = 5):
     cs = pd.read_csv(PROC_DIR / "club_seasons_v2.csv")
     tr = pd.read_csv(PROC_DIR / "transfers_20yr_4231.csv")
     ret = pd.read_csv(PROC_DIR / "retention_curve.csv")
     return cs, tr, ret
 
-cs_all, tr_all, ret_df = load_all(4)
+cs_all, tr_all, ret_df = load_all(5)
 
 # ================= SIDEBAR CONTROLS =================
 with st.sidebar:
@@ -164,8 +164,11 @@ with st.sidebar:
             "하위권 체급 (기준 14위 이하 · 잔류권)",
         ],
         index=0,
-        help="구단의 출발 기준 순위 체급을 상위권·중위권·하위권 3그룹으로 분리하여 체급별 포지션 투자 효율을 검증합니다.",
+        disabled=is_ucl,
+        help="정규리그 모드에서 구단 체급을 3단계로 분리합니다. (챔피언스리그 모드는 상위권·본선 진출 경쟁 구단 전용으로 자동 고정됩니다.)",
     )
+    if is_ucl:
+        st.caption("🔒 UCL 모드는 상위권·본선 경쟁 구단 기준으로 자동 고정됩니다.")
 
     leagues_all = ["EPL", "La Liga", "Bundesliga", "Serie A", "Ligue 1"]
     sel_leagues = st.multiselect(
@@ -221,21 +224,22 @@ base_ga_col = "base_ga_tmp"
 
 reg_all = cs_f.dropna(subset=[tot_col, base_pts_col, base_rank_col, delta_pts_col, base_gf_col, base_ga_col]).copy()
 
-# 3-Tier Club Split (상위권 / 중위권 / 하위권)
-if "상위권" in tier_scope:
+# Effective tier (in UCL mode, automatically locked to top/UCL contender tier so every active widget responds consistently!)
+eff_tier_str = "상위권" if is_ucl else tier_scope
+if "상위권" in eff_tier_str:
     tier_code = "top"
     tier_badge_txt = "상위권 체급 (1~6위·UCL권)"
     hz_unit_eff = hz_unit_m
     reg_df = reg_all[(reg_all[base_rank_col] <= 6.0) | (reg_all["ucl_score"] >= 1)].copy()
-elif "중위권" in tier_scope:
+elif "중위권" in eff_tier_str:
     tier_code = "mid"
     tier_badge_txt = "중위권 체급 (7~13위)"
-    hz_unit_eff = round(hz_unit_m * 0.6, 0)  # Realistic unit scale for mid-table budgets (+30M / +48M / +72M)
+    hz_unit_eff = round(hz_unit_m * 0.6, 0)
     reg_df = reg_all[(reg_all[base_rank_col] > 6.0) & (reg_all[base_rank_col] <= 13.0) & (reg_all["ucl_score"] == 0)].copy()
 else:
     tier_code = "low"
     tier_badge_txt = "하위권 체급 (14위 이하)"
-    hz_unit_eff = round(hz_unit_m * 0.4, 0)  # Realistic unit scale for lower-table budgets (+20M / +32M / +48M)
+    hz_unit_eff = round(hz_unit_m * 0.4, 0)
     reg_df = reg_all[(reg_all[base_rank_col] > 13.0) & (reg_all["ucl_score"] == 0)].copy()
 
 if len(reg_df) < 25:
@@ -263,7 +267,6 @@ else:
             mgr_sub["mgr_var"] = (mgr_sub["mgr_tenure"].fillna(1) >= 5).astype(float)
             mgr_label_desc = "장기 집권 감독 체제 (5~6년+)"
     else:
-        # In mid/lower-table clubs, trophy-winning elite managers are rare; managerial stability (no midseason sack & >=2yr tenure) is the key manager factor!
         if hz_key == "h12":
             mgr_sub["mgr_var"] = ((mgr_sub["midseason_sack"].fillna(0) == 0) & (mgr_sub["mgr_tenure"].fillna(1) >= 2)).astype(float)
             mgr_label_desc = "감독 유임 · 무경질 안정 체제"
@@ -300,28 +303,18 @@ beta_pts, mgr_pts = fit_controlled_ols(use_pool, "pts_38", base_pts_col, hz_unit
 beta_gf, mgr_gf = fit_controlled_ols(use_pool, "gf_38", base_gf_col, hz_unit_eff)
 beta_ga, mgr_ga = fit_controlled_ols(use_pool, "ga_38", base_ga_col, hz_unit_eff)
 
-# UCL regression always uses UCL contender pool (since mid/lower tiers don't play in UCL)
-mgr_all_top = reg_all.dropna(subset=["mgr_name"]).copy()
-if hz_key == "h12":
-    mgr_all_top["mgr_var"] = ((mgr_all_top["is_proven_mgr"].fillna(0) == 1) & (mgr_all_top["mgr_tenure"].fillna(1) <= 2) & (mgr_all_top["midseason_sack"].fillna(0) == 0)).astype(float)
-elif hz_key == "h35":
-    mgr_all_top["mgr_var"] = (((mgr_all_top["is_proven_mgr"].fillna(0) == 1) | (mgr_all_top["mgr_tenure"].fillna(1) >= 3)) & (mgr_all_top["midseason_sack"].fillna(0) == 0)).astype(float)
-else:
-    mgr_all_top["mgr_var"] = (mgr_all_top["mgr_tenure"].fillna(1) >= 5).astype(float)
-
-ucl_contenders = mgr_all_top[(mgr_all_top["ucl_score"] >= 1) | (mgr_all_top[base_rank_col] <= 6.0)].copy()
-if len(ucl_contenders) < 25:
-    ucl_contenders = reg_all.copy()
-    ucl_contenders["mgr_var"] = 0.0
-ucl_contenders["ucl_base_fill"] = ucl_contenders[base_ucl_col].fillna(0.0)
-beta_ucl, mgr_ucl = fit_controlled_ols(ucl_contenders, "ucl_score", "ucl_base_fill", hz_unit_m)
+ucl_pool = use_pool.copy()
+ucl_pool["ucl_base_fill"] = ucl_pool[base_ucl_col].fillna(0.0)
+beta_ucl, mgr_ucl = fit_controlled_ols(ucl_pool, "ucl_score", "ucl_base_fill", hz_unit_m)
 
 active_all = reg_all[reg_all[tot_col] > 10].copy()
+total_scoped_spend = max(float(tr_f_scoped[fee_col_tr].sum()), 1.0)
 
 role_rows = []
 for c in POS_ORDER:
     t_sub = tr_f_scoped[tr_f_scoped["pos_code"] == c]
     avg_fee = t_sub[fee_col_tr].mean() if len(t_sub) > 0 else 0.0
+    cap_share_pct = float(t_sub[fee_col_tr].sum()) / total_scoped_spend * 100.0 if len(t_sub) > 0 else 4.0
     med_overpay = t_sub["overpay_pct"].dropna().median() if t_sub["overpay_pct"].notna().sum() > 5 else 0.0
 
     col_c = f"{kind_prefix}_{hz_key}_{c}"
@@ -339,10 +332,10 @@ for c in POS_ORDER:
                 succ_mask = pool_b["is_league_champ"] == 1
             elif tier_code == "mid":
                 pool_b = active_all[(active_all[base_rank_col] > 6.0) & (active_all[base_rank_col] <= 13.0)]
-                succ_mask = pool_b["rank"] <= 6  # Climbed into Top 6 European spots!
+                succ_mask = pool_b["rank"] <= 6
             else:
                 pool_b = active_all[active_all[base_rank_col] > 13.0]
-                succ_mask = pool_b["rank"] <= 12  # Escaped relegation battle into safe mid-table!
+                succ_mask = pool_b["rank"] <= 12
             if len(pool_b) < 10 or succ_mask.sum() < 3:
                 pool_b = active_all[active_all[base_rank_col] <= 6.0]
                 succ_mask = pool_b["is_league_champ"] == 1
@@ -362,6 +355,7 @@ for c in POS_ORDER:
         "is_mgr": False,
         "n_transfers": len(t_sub),
         "avg_fee_m": avg_fee,
+        "cap_share_pct": cap_share_pct,
         "med_overpay": med_overpay,
         "ctrl_pts": beta_pts[c],
         "ctrl_gf": beta_gf[c],
@@ -380,7 +374,8 @@ role_rows.append({
     "line": "감독·전술",
     "is_mgr": True,
     "n_transfers": int(mgr_sub["mgr_var"].sum()) if "mgr_var" in mgr_sub.columns else 0,
-    "avg_fee_m": 18.0,
+    "avg_fee_m": 0.0,
+    "cap_share_pct": 12.5,
     "med_overpay": 0.0,
     "ctrl_pts": mgr_pts,
     "ctrl_gf": mgr_gf,
@@ -420,9 +415,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-if is_ucl and tier_code != "top":
-    st.info("ℹ️ **안내**: UEFA 챔피언스리그는 상위권 진출 구단 대상 대회이므로, UCL 기여도 산출 시 본선·상위권 경쟁 구단 표본을 기준으로 분석합니다.")
-
 k1, k2, k3, k4 = st.columns(4, gap="small")
 with k1:
     st.markdown(
@@ -450,7 +442,7 @@ with k3:
     st.markdown(
         f"""
         <div class="kpi-card">
-            <div class="kpi-label">감독(MGR) 포지션 효과</div>
+            <div class="kpi-label">감독(MGR) 포지션 효과 (선임 시)</div>
             <div class="kpi-val">{mgr_row['primary_impact']:+.2f} {impact_unit_short}</div>
             <div class="kpi-sub sub-mgr">{mgr_label_desc}<br>조건 부합 표본: {mgr_row['n_transfers']}건</div>
         </div>
@@ -477,13 +469,13 @@ if hz_key == "h6p":
 
 st.markdown("<div style='height:0.35rem;'></div>", unsafe_allow_html=True)
 
-# ================= ROW 1: CHART 1 & CHART 2 (MODE A DEFAULT + 2-LINE SUBTITLE) =================
+# ================= ROW 1: CHART 1 (HONEST ZERO-ANCHORED AREA PROPORTIONALITY) & CHART 2 =================
 r1_left, r1_right = st.columns([1.05, 1.15], gap="large")
 
 with r1_left:
     st.markdown(
-        f"<div class='chart-hdr'>[차트 1] 4-2-3-1 + 감독(MGR) 단가 대비 성적 기여도 전술판</div>"
-        f"<div class='chart-sub'>원 크기 = 평균 영입 몸값(€M, 비쌀수록 큰 원) · 색상 = 순수 {impact_unit_short} 기여도(초록일수록 고효율)</div>",
+        f"<div class='chart-hdr'>[차트 1] 4-2-3-1 + 감독(MGR) 자본 비중 대비 성적 기여도 전술판</div>"
+        f"<div class='chart-sub'>원 면적 = 포지션별 총 투입 자본 비중(0 기준 면적 정비례) · 색상 = 순수 {impact_unit_short} 기여도</div>",
         unsafe_allow_html=True,
     )
     fig_pitch = go.Figure()
@@ -502,25 +494,26 @@ with r1_left:
 
     rlookup = roles_df.set_index("code").to_dict(orient="index")
     px, py, psize, pcolor, ptext, phover, psymbol = [], [], [], [], [], [], []
-    min_fee = float(players_only["avg_fee_m"].min())
-    max_fee = float(max(players_only["avg_fee_m"].max(), min_fee + 1.0))
+    max_share = max(float(players_only["cap_share_pct"].max()), 5.0)
+    # Strict zero-baseline area proportionality (Lie Factor = 1.00): Diameter = C * sqrt(share_pct) -> Area = pi*(d/2)^2 proportional to share_pct!
+    diam_scale = 68.0 / np.sqrt(max_share)
 
     for code, slot_lbl, sx, sy in PITCH_SLOTS:
         inf = rlookup[code]
         px.append(sx)
         py.append(sy)
-        norm_fee = np.clip((inf["avg_fee_m"] - min_fee) / (max_fee - min_fee), 0.0, 1.0)
-        sz = 27.0 + (norm_fee ** 1.15) * 41.0
+        sz = float(np.sqrt(max(inf["cap_share_pct"], 0.5)) * diam_scale)
         psize.append(sz)
         pcolor.append(inf["primary_impact"])
         psymbol.append("circle")
-        if sz >= 46:
-            ptext.append(f"<b>{code}</b><br>{inf['primary_impact']:+.2f}<br><span style='font-size:8.5px'>€{inf['avg_fee_m']:.0f}M</span>")
+        if sz >= 45:
+            ptext.append(f"<b>{code}</b><br>{inf['primary_impact']:+.2f}<br><span style='font-size:8.5px'>{inf['cap_share_pct']:.1f}%</span>")
         else:
             ptext.append(f"<b>{code}</b><br>{inf['primary_impact']:+.2f}")
         phover.append(
             f"<b>{slot_lbl} — {inf['name']}</b><br>"
-            f"• 평균 영입 단가(원 크기): <b>€{inf['avg_fee_m']:.1f}M</b> (오버페이 {inf['med_overpay']:+.1f}%)<br>"
+            f"• 시장 자본 투입 비중(원 면적 정비례): <b>{inf['cap_share_pct']:.1f}%</b> (평균 단가 €{inf['avg_fee_m']:.1f}M)<br>"
+            f"• 시장가치 대비 오버페이: {inf['med_overpay']:+.1f}%<br>"
             f"• 순수 성적 기여(원 색상, +€{disp_unit_m}M당): <b>{inf['primary_impact']:+.2f} {impact_unit_short}</b><br>"
             f"• 리그 승점 효과: {inf['ctrl_pts']:+.2f}점 (득점 {inf['ctrl_gf']:+.2f} / 실점 {inf['ctrl_ga_raw']:+.2f})<br>"
             f"• UCL 단계 효과: {inf['ctrl_ucl']:+.2f}점 | 성공구단 예산격차: {inf['share_gap']:+.2f}%p"
@@ -535,7 +528,7 @@ with r1_left:
     ptext.append(f"<b>MGR</b><br>{minf['primary_impact']:+.2f}")
     phover.append(
         f"<b>터치라인 — {minf['name']}</b><br>"
-        f"• 순수 성적 기여: <b>{minf['primary_impact']:+.2f} {impact_unit_short}</b><br>"
+        f"• 순수 성적 기여(조건 충족 0→1 효과): <b>{minf['primary_impact']:+.2f} {impact_unit_short}</b><br>"
         f"• 리그 승점 효과: {minf['ctrl_pts']:+.2f}점 (득점 {minf['ctrl_gf']:+.2f} / 실점 {minf['ctrl_ga_raw']:+.2f})<br>"
         f"• UCL 단계 효과: {minf['ctrl_ucl']:+.2f}점 (표본 {minf['n_transfers']}건)"
     )
@@ -584,7 +577,6 @@ with r1_right:
         f"<div class='chart-hdr'>[차트 2] {('챔피언스리그' if is_ucl else '정규 리그')} 포지션·감독 영향력 서열 및 예산 격차</div>",
         unsafe_allow_html=True,
     )
-    # Mode A restored as Default (index=0) for seamless presentation flow from Chart 1 -> Chart 2!
     metric_mode_c2 = st.radio(
         "차트 2 보기 전환",
         options=["포지션 + 감독 순수 한계기여도 서열", "성공 구단 예산 배분 격차 (%p)"],
@@ -613,10 +605,9 @@ with r1_right:
         span = max(v_max - min(v_min, 0.0), 1.0)
         y_rng = [min(0.0, v_min) - span * 0.22, max(0.2, v_max) + span * 0.22]
         y_ttl = f"순수 변화량 ({impact_unit_short})"
-        # Clean 2-line subtitle below X-axis so it NEVER clips!
         x_sub_2line = (
-            f"가로축(X): 4-2-3-1 포지션 및 감독(MGR) · 세로축(Y): +€{disp_unit_m}M당 순수 {impact_unit_short} 변화<br>"
-            "색상 기준: 파랑 = 감독(MGR) 효과 · 초록 = 양(+)의 성적 기여 · 빨강 = 음(-)의 기여"
+            f"척도 구분: 감독(MGR, 파랑) = 조건 충족 시(0→1) 효과 · 선수(초록/빨강) = 기준자본(+€{disp_unit_m}M) 투입당 변화<br>"
+            "출발 기준 성적 및 타 포지션 지출액을 통제한 공분산 다중회귀(ANCOVA) 추정치"
         )
     else:
         p_only = roles_df[~roles_df["is_mgr"]].copy()
@@ -679,13 +670,13 @@ with r1_right:
 
 st.markdown("<div style='height:0.35rem;'></div>", unsafe_allow_html=True)
 
-# ================= ROW 2: CHART 3 (THICK BARS, REDUCED DEAD SPACE) & CHART 4 =================
+# ================= ROW 2: CHART 3 & CHART 4 =================
 r2_left, r2_right = st.columns([1.05, 1.15], gap="large")
 
 with r2_left:
     st.markdown(
         f"<div class='chart-hdr'>[차트 3] 포지션 투자의 공·수 직접 경로 분해</div>"
-        f"<div class='chart-sub'>포지션 +€{disp_unit_m}M 투자 및 감독 조건 충족 시 38경기 환산 순수 득점 증가(+) vs 실점 억제(+)</div>",
+        f"<div class='chart-sub'>선수 +€{disp_unit_m}M 투자 및 감독 조건 충족 시 38경기 환산 득점 증가(+) vs 실점 감소(+)</div>",
         unsafe_allow_html=True,
     )
     fig_decomp = go.Figure()
@@ -722,7 +713,6 @@ with r2_left:
     y_min_v = float(min(roles_df["ctrl_gf"].min(), roles_df["ctrl_ga_saved"].min(), 0.0))
     y_max_v = float(max(roles_df["ctrl_gf"].max(), roles_df["ctrl_ga_saved"].max(), 0.5))
     full_h = max(y_max_v - y_min_v, 1.5)
-    # Trim dead space tightly while leaving exact room for outside numbers
     y_bot = (y_min_v - full_h * 0.16) if y_min_v < -0.05 else -full_h * 0.04
     y_top = y_max_v + full_h * 0.15
 
@@ -965,9 +955,9 @@ with st.expander("📑 4대 변수 통제 방법론 보고서 · 선수 잔류�
             st.markdown("""
             **1. 데이터 출처 및 변수 통제 구조**
             * **원천 데이터**: `Transfermarkt Open Datasets` (`dcaribou` & `ewenme`, CC0) + `Football-Data.co.uk` — 06/07~25/26 20시즌 유료 영입 **8,411건**, 5대 정규리그 및 UEFA 챔피언스리그 **1,954개 구단-시즌** *(컵·슈퍼컵 제외)*
-            * **주기별 잔존 보정**: 실제 출전 데이터(`189만 건`)에서 검증된 잔류 반감기에 따라 `3~5년` 주기에는 연차별 감쇠 가중치(`1.00→0.30`)를 적용했습니다.
+            * **정직한 시각화 원칙 준수**: [차트 1] 전술판의 원 크기는 최소값 절단 왜곡 없이 **0을 기준으로 포지션별 자본 투입 비중(%)에 면적 정비례(`Lie Factor = 1.0`)**하도록 설계했습니다.
 
             **2. 핵심 결론 및 데이터의 한계점**
-            * **결론**: 단일 투자 대비 성적 향상 탄력성은 **검증된·안정적 감독 체제(`MGR`)** 및 수비·빌드업 코어인 **`GK · DM · FB`**에서 가장 높으며(주로 실점 억제를 통해 승점 창출), **`ST` 과투자**는 기존 공격진과의 **득점 대체효과(파이 잠식)** 및 높은 오버페이(`+18.8%`)로 순증가 효율이 가장 낮았습니다.
+            * **결론**: 단일 투자 대비 성적 향상 탄력성은 **검증된·안정적 감독 체제(`MGR`)** 및 수비·빌드업 코어인 **`GK · FB · DM · AM`**에서 가장 높으며(주로 실점 억제를 통해 승점 창출), **`ST` 과투자**는 기존 공격진과의 **득점 대체효과(파이 잠식)** 및 높은 오버페이(`+18.8%`)로 순증가 효율이 가장 낮았습니다.
             * **데이터의 한계점**: ① 거시 결과 지표 기반이므로 **`xG(기대득점)`, `PSxG(선방률)`, `전진패스 성공률` 등 세부 인게임 전술 지표**까지는 분리하지 못함 ② **6년 이상 장기 구간**은 초기 영입생 대다수(`83.6%`)가 이탈하므로 구단 체제 효과로 제한 해석해야 함 ③ 주전 부상 및 성적 부진에 따른 경질·패닉바잉 **역인과관계**가 일부 잔존함.
             """)
