@@ -84,6 +84,13 @@ html, body, [class*="css"] {
     margin-top: 0;
     margin-bottom: 0.35rem;
 }
+div[data-baseweb="select"] > div {
+    max-height: none !important;
+}
+span[data-baseweb="tag"] {
+    margin-top: 2px;
+    margin-bottom: 2px;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -177,6 +184,7 @@ with st.sidebar:
         default=leagues_all,
     )
     if not sel_leagues:
+        st.caption("⚠️ 최소 1개 리그가 필요하여 유럽 5대 리그 전체 기준으로 표시합니다.")
         sel_leagues = leagues_all
 
     min_yr, max_yr = st.slider(
