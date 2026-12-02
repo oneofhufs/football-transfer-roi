@@ -188,10 +188,10 @@ with st.sidebar:
         sel_leagues = leagues_all
 
     min_yr, max_yr = st.slider(
-        "⑤ 분석 시즌 구간 (06/07 ~ 25/26)",
+        "⑤ 분석 시즌 구간 (06/07 ~ 25/26 · 기본값: 현대 축구 16/17~)",
         min_value=2006,
         max_value=2025,
-        value=(2006, 2025),
+        value=(2016, 2025),
         format="%d시즌",
     )
 
